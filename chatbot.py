@@ -22,7 +22,7 @@ The chatbot will:
 import os
 import sys
 import json
-from typing import List, Tuple, Dict
+from typing import List, Tuple, Dict, Optional, Any
 from glob import glob
 
 
@@ -131,7 +131,7 @@ def rebuild_index_files():
                 print(f"Warning: Could not delete {file_path}: {e}")
 
 
-def load_documents() -> Tuple[List[str], 'faiss.Index', List[Dict[str, str]], bool]:
+def load_documents() -> Tuple[List[str], Any, List[Dict[str, Any]], bool]:
     """
     Load documents and build/load vector store.
     Supports multiple PDFs from the data folder.
@@ -238,14 +238,32 @@ def check_ollama():
     ensure_llama3_model()
 
 
+def detect_research_intent(query: str) -> Optional[List[str]]:
+    """Lightweight keyword-based detection for sections."""
+    query_lower = query.lower()
+    allowed = []
+    
+    if query_lower.startswith("what is") or query_lower.startswith("define") or query_lower.startswith("meaning of"):
+        allowed.extend(["abstract", "introduction"])
+        
+    if any(kw in query_lower for kw in ["method", "how did"]):
+        allowed.extend(["Methods", "Methodology"])
+    if any(kw in query_lower for kw in ["result", "finding", "show"]):
+        allowed.extend(["Results"])
+    if any(kw in query_lower for kw in ["limit", "future", "challenge"]):
+        allowed.extend(["Discussion", "Conclusion"])
+    return allowed if allowed else None
+
+
 def process_query(
     query: str,
-    index: 'faiss.Index',
+    index: Any,
     chunks: List[str],
-    metadata: List[Dict[str, str]],
-    nlp,
-    k: int = 3
-) -> Tuple[str, str, str, str, dict]:
+    metadata: List[Dict[str, Any]],
+    nlp: Any,
+    k: int = 3,
+    is_research_mode: bool = False
+) -> dict:
     """
     Process a user query through the full pipeline.
     
@@ -267,24 +285,42 @@ def process_query(
     from entity_graph import build_entity_graph, get_graph_explanation, format_explanation
     from generate import generate_answer_with_fallback
     
+    # Detect research intent if enabled
+    allowed_sections = detect_research_intent(query) if is_research_mode else None
+    
     # Step 1: Retrieve relevant chunks with metadata
     print(f"\nRetrieving top-{k} relevant chunks...")
     retrieved_chunks, retrieved_metadata, avg_similarity = retrieve_chunks(
-        query, index, chunks, metadata, k=k
+        query, index, chunks, metadata, k=k, allowed_sections=allowed_sections
     )
     
     if not retrieved_chunks:
-        return (
-            "Not found in the provided documents.",
-            "unknown",
-            "Low",
-            "No relevant chunks found.",
-            {'entities': [], 'relations': []}
-        )
+        return {
+            "answer": "Not found in the provided documents.",
+            "source": "unknown",
+            "confidence": "Low",
+            "explanation_text": "No relevant chunks found.",
+            "explanation_dict": {'entities': [], 'relations': []},
+            "citations": [],
+            "research_gaps": [],
+            "avg_similarity": 0.0,
+            "used_sections": []
+        }
     
     # Step 2: Extract context text
     context = get_context_text(retrieved_chunks)
     
+    # Formatting Citations
+    citations = []
+    used_sections = []
+    for meta, (chunk_text, score) in zip(retrieved_metadata, retrieved_chunks):
+        src = meta.get("source", "unknown")
+        sec = meta.get("section", "unknown")
+        c_idx = meta.get("chunk_index", "N/A")
+        citations.append(f"{src} — {sec} — chunk {c_idx}")
+        if sec != "unknown" and sec not in used_sections:
+            used_sections.append(sec)
+            
     # Step 3: Get source attribution
     source = get_most_frequent_source(retrieved_metadata)
     
@@ -299,12 +335,32 @@ def process_query(
     
     # Step 6: Generate answer
     print("Generating answer using LLaMA 3...")
+    context = context[:3000]
     answer = generate_answer_with_fallback(query, context)
     
-    return answer, source, confidence, explanation_text, explanation_dict
+    # Step 7: Research Gaps Extraction
+    research_gaps = []
+    if is_research_mode:
+        try:
+            from research_analysis import extract_research_gaps
+            research_gaps = extract_research_gaps(context)
+        except ImportError:
+            pass
+            
+    return {
+        "answer": answer,
+        "source": source,
+        "confidence": confidence,
+        "explanation_text": explanation_text,
+        "explanation_dict": explanation_dict,
+        "citations": citations,
+        "research_gaps": research_gaps,
+        "avg_similarity": avg_similarity,
+        "used_sections": used_sections
+    }
 
 
-def build_and_save_document_graphs(chunks: List[str], metadata: List[Dict[str, str]], nlp):
+def build_and_save_document_graphs(chunks: List[str], metadata: List[Dict[str, Any]], nlp: Any):
     """
     Build document-level knowledge graphs and save them.
     Only called when index is rebuilt.
@@ -430,23 +486,29 @@ def main():
                 continue
             
             # Process regular query
-            answer, source, confidence, explanation, _ = process_query(
-                query, index, chunks, metadata, nlp
+            result = process_query(
+                query, index, chunks, metadata, nlp, is_research_mode=True
             )
             
             # Display results
             print_separator()
             print("Answer:")
-            print(answer)
+            print(result["answer"])
             print_separator()
-            print("Source:")
-            print(source)
+            print("Citations:")
+            for cite in result["citations"]:
+                print(f" - {cite}")
             print_separator()
+            if result["research_gaps"]:
+                print("Research Gaps Identified:")
+                for gap in result["research_gaps"]:
+                    print(f" - {gap}")
+                print_separator()
             print("Confidence:")
-            print(confidence)
+            print(result["confidence"])
             print_separator()
             print("Explanation:")
-            print(explanation)
+            print(result["explanation_text"])
             print_separator()
             
         except KeyboardInterrupt:

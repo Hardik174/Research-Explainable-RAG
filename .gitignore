@@ -4,3 +4,6 @@ __pycache__/
 *.bin
 indexed_files.json
 .env
+*.csv
+data/
+.vscode/

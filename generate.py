@@ -42,7 +42,7 @@ def ensure_llama3_model() -> None:
         import requests
         
         # Check available models
-        response = requests.get("http://localhost:11434/api/tags", timeout=5)
+        response = requests.get("http://localhost:11434/api/tags", timeout=20)
         models = response.json().get('models', [])
         
         # Check if llama3 is available
@@ -116,9 +116,22 @@ Answer:"""
         print(f"Generating answer using {model_name}...")
         
         # Send request to Ollama
-        response = requests.post(url, json=payload, timeout=60)
-        response.raise_for_status()
+        response = requests.post(url, json=payload, timeout=120)
         
+        try:
+            response.raise_for_status()
+        except requests.exceptions.HTTPError as e:
+            if response.status_code == 404:
+                raise Exception(f"Model {model_name} not found (404)")
+                
+            # For 500 (OOM) or other errors, better to return the error
+            # so the user sees it in the UI instead of a generic 404
+            try:
+                err = response.json().get("error", response.text)
+            except Exception:
+                err = response.text
+            return f"Ollama Error ({response.status_code}): {err}"
+            
         # Parse response
         result = response.json()
         answer = result.get('response', '').strip()
@@ -135,7 +148,7 @@ Answer:"""
             "Start it with: ollama serve"
         )
     except requests.exceptions.Timeout:
-        return "Error: Request timed out. The model may be too slow or unavailable."
+        return f"Generation timed out. Retrieved context is shown below.\n\n{context}"
     except ImportError:
         raise ImportError("requests is required. Install with: pip install requests")
     except Exception as e:

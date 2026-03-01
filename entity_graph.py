@@ -94,6 +94,14 @@ def extract_entities(text: str, nlp) -> List[Tuple[str, str]]:
         # Filter: Remove entities shorter than 3 characters
         if len(entity_text) < 3:
             continue
+            
+        # Filter: Remove entities containing digits
+        if any(char.isdigit() for char in entity_text):
+            continue
+            
+        # Filter: Only keep specific labels
+        if entity_label not in ["PERSON", "ORG", "GPE"]:
+            continue
         
         # Create unique key to avoid duplicates (case-insensitive)
         entity_key = (entity_text.lower(), entity_label)

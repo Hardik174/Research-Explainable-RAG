@@ -11,7 +11,7 @@ Dependencies:
 """
 
 import os
-from typing import List, Tuple, Dict
+from typing import List, Tuple, Dict, Any
 from glob import glob
 
 
@@ -106,7 +106,7 @@ def chunk_text(text: str, chunk_size: int = 300, overlap: int = 50) -> List[str]
     return chunks
 
 
-def process_document(pdf_path: str) -> Tuple[List[str], List[Dict[str, str]]]:
+def process_document(pdf_path: str) -> Tuple[List[str], List[Dict[str, Any]]]:
     """
     Load a single PDF and return chunks with metadata.
     
@@ -124,14 +124,32 @@ def process_document(pdf_path: str) -> Tuple[List[str], List[Dict[str, str]]]:
     chunks = chunk_text(full_text)
     
     # Step 3: Create metadata for each chunk
-    # Extract just the filename from the path
+    import re
     filename = os.path.basename(pdf_path)
-    metadata_list = [{"source": filename} for _ in chunks]
+    metadata_list = []
+    
+    # Detect section headers
+    section_pattern = re.compile(
+        r'^(Abstract|Introduction|Background|Methods|Methodology|Results|Discussion|Conclusion|References)\b', 
+        re.IGNORECASE | re.MULTILINE
+    )
+    
+    current_section = "unknown"
+    for i, chunk in enumerate(chunks):
+        matches = section_pattern.findall(chunk)
+        if matches:
+            current_section = matches[-1].strip().title()
+        
+        metadata_list.append({
+            "source": filename,
+            "section": current_section,
+            "chunk_index": i
+        })
     
     return chunks, metadata_list
 
 
-def process_all_documents(data_folder: str = "data") -> Tuple[List[str], List[Dict[str, str]]]:
+def process_all_documents(data_folder: str = "data") -> Tuple[List[str], List[Dict[str, Any]]]:
     """
     Main function: Load ALL PDFs from data folder and return chunks with metadata.
     This is the entry point for multi-document ingestion.

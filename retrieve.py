@@ -13,11 +13,11 @@ Dependencies:
 
 import numpy as np
 import os
-from typing import List, Tuple, Dict, Optional
+from typing import List, Tuple, Dict, Optional, Any
 from collections import Counter
 
 
-def extract_document_hint(query: str, metadata: List[Dict[str, str]]) -> Optional[str]:
+def extract_document_hint(query: str, metadata: List[Dict[str, Any]]) -> Optional[str]:
     """
     Detect document hints by keyword overlap between query and filenames.
     This version is robust to phrases like:
@@ -107,12 +107,13 @@ def embed_query(query: str, model_name: str = "all-MiniLM-L6-v2") -> np.ndarray:
 
 def retrieve_chunks(
     query: str,
-    index: 'faiss.Index',
+    index: Any,
     chunks: List[str],
-    metadata: List[Dict[str, str]] = None,
+    metadata: Optional[List[Dict[str, Any]]] = None,
     k: int = 3,
-    model_name: str = "all-MiniLM-L6-v2"
-) -> Tuple[List[Tuple[str, float]], List[Dict[str, str]], float]:
+    model_name: str = "all-MiniLM-L6-v2",
+    allowed_sections: Optional[List[str]] = None
+) -> Tuple[List[Tuple[str, float]], List[Dict[str, Any]], float]:
     """
     Retrieve the top-k most relevant chunks for a query.
     
@@ -180,7 +181,11 @@ def retrieve_chunks(
                 chunk_text = chunks[idx]
                 # Convert distance to similarity score
                 # For cosine similarity: similarity = 1 - distance (after normalization)
-                similarity = 1 - distance
+                #similarity = 1 - distance
+                similarity = 1 / (1 + distance)
+                
+                if similarity < 0.35:
+                    continue
                 
                 # Get corresponding metadata
                 chunk_metadata = metadata[idx] if idx < len(metadata) else {"source": "unknown"}
@@ -191,6 +196,13 @@ def retrieve_chunks(
                     if chunk_source != document_hint:
                         continue  # Skip chunks from other documents
                 
+                # If filtering by section
+                if allowed_sections is not None:
+                    chunk_sec = chunk_metadata.get("section", "unknown")
+                    # If section is known, it must match one of the allowed sections
+                    if chunk_sec != "unknown" and not any(sec.lower() in chunk_sec.lower() for sec in allowed_sections):
+                        continue
+                
                 candidate_chunks.append((chunk_text, similarity))
                 candidate_metadata.append(chunk_metadata)
                 candidate_similarities.append(similarity)
@@ -200,7 +212,7 @@ def retrieve_chunks(
                     break
         
         # Step 6: Fallback to unfiltered results if filtered search returned nothing
-        if use_filtered and not candidate_chunks:
+        if (use_filtered or allowed_sections is not None) and not candidate_chunks:
             print(f"Filtered search returned no results. Falling back to global search...")
             # Search for more results to ensure we get k chunks
             fallback_k = min(k * 5, index.ntotal)  # Search up to 5x more, but not more than total chunks
@@ -210,9 +222,13 @@ def retrieve_chunks(
             for i, (distance, idx) in enumerate(zip(fallback_distances[0], fallback_indices[0])):
                 if idx < len(chunks) and len(candidate_chunks) < k:
                     chunk_text = chunks[idx]
-                    similarity = 1 - distance
+                    similarity = 1 / (1 + distance)
+                    
+                    if similarity < 0.35:
+                        continue
+                        
                     chunk_metadata = metadata[idx] if idx < len(metadata) else {"source": "unknown"}
-                    candidate_chunks.append((chunk_text, similarity))
+                    candidate_chunks.append((chunk_text, float(similarity)))
                     candidate_metadata.append(chunk_metadata)
                     candidate_similarities.append(similarity)
         
@@ -251,7 +267,7 @@ def get_context_text(retrieved_chunks: List[Tuple[str, float]]) -> str:
     return context
 
 
-def get_most_frequent_source(retrieved_metadata: List[Dict[str, str]]) -> str:
+def get_most_frequent_source(retrieved_metadata: List[Dict[str, Any]]) -> str:
     """
     Get the most frequently occurring source file from retrieved chunks.
     
@@ -280,9 +296,9 @@ def calculate_confidence(avg_similarity: float) -> str:
     Calculate confidence level based on average similarity score.
     
     Simple heuristic:
-    - High: avg_similarity >= 0.75
-    - Medium: 0.5 <= avg_similarity < 0.75
-    - Low: avg_similarity < 0.5
+    - High: avg_similarity >= 0.65
+    - Medium: 0.45 <= avg_similarity < 0.65
+    - Low: avg_similarity < 0.45
     
     Args:
         avg_similarity: Average similarity score from retrieved chunks
@@ -290,9 +306,9 @@ def calculate_confidence(avg_similarity: float) -> str:
     Returns:
         Confidence level: "High", "Medium", or "Low"
     """
-    if avg_similarity >= 0.75:
+    if avg_similarity >= 0.65:
         return "High"
-    elif avg_similarity >= 0.5:
+    elif avg_similarity >= 0.45:
         return "Medium"
     else:
         return "Low"
